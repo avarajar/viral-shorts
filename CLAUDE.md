@@ -99,9 +99,10 @@ host cron every minute ─▶ campaign_bot.sh ─▶ campaign_bot.py poll
   and `campaign_bot_state.json` on the server to confirm it posted publicly.
 - **Open items:**
   - YouTube upload automation for the trading channel (phase 2; needs Google OAuth
-    for that brand channel). The channel bio must link `https://app.fundingpips.com/register?ref=FPMOVEMENT`.
-  - Confirm the caption code with the campaign: the page says `AF527550`, the rules doc
-    says `FPMOVEMENT`; the config uses `AF527550`.
+    for that brand channel). The channel bio must carry the campaign's bio link (`app.fundingpips.com/register?ref=AF527550` per the brief).
+  - Caption code settled 2026-11-25: the brief requires the exact caption text
+    "Get 20% using Code FPMOVEMENT". `AF527550` is only the referral in the bio link
+    (Instagram and YouTube bios), never the caption.
   - After a week: review approvals, rejections and views on Content Rewards, and tune
     the hooks or prompt.
 - Campaign: https://contentrewards.com/c/campaigns/c0c37381-e244-4643-98bd-edbff4bc1465 ·
