@@ -68,11 +68,33 @@ def parse_hms(s: str) -> float:
     return sec
 
 
+def _is_video(path: str) -> bool:
+    """True if ffprobe reads a positive duration (Drive can hand back an HTML error page)."""
+    try:
+        return duration_of(path) > 0
+    except (subprocess.CalledProcessError, ValueError):
+        return False
+
+
+def _check_download(path: str):
+    if _is_video(path):
+        return
+    with open(path, "rb") as f:
+        head = f.read(600).decode("utf-8", "replace")
+    os.remove(path)
+    title = re.search(r"<title>(.*?)</title>", head, re.I | re.S)
+    reason = title.group(1).strip() if title else head[:120].strip()
+    raise RuntimeError(f"download is not a video ({reason})")
+
+
 def download_source(url: str, work: str, window: str | None) -> str:
     path = os.path.join(work, "source.mp4")
     if os.path.exists(path):
-        log(f"  [SKIP] source already downloaded")
-        return path
+        if _is_video(path):
+            log(f"  [SKIP] source already downloaded")
+            return path
+        log("  [WARN] cached source is not a video, downloading it again")
+        os.remove(path)
     drive = re.search(r"drive\.google\.com/file/d/([A-Za-z0-9_-]+)", url)
     if drive:
         # yt-dlp's Drive extractor fails on big files (virus-scan interstitial);
@@ -81,6 +103,7 @@ def download_source(url: str, work: str, window: str | None) -> str:
         log(f"  [DL] Google Drive file {drive.group(1)}")
         tmp = path + ".part"
         run(["curl", "-sSfL", "--retry", "3", "-o", tmp, direct], timeout=3600)
+        _check_download(tmp)
         if window:
             start, end = (parse_hms(x) for x in window.split("-"))
             run(["ffmpeg", "-y", "-v", "error", "-ss", str(start), "-to", str(end), "-i", tmp,
@@ -104,6 +127,7 @@ def download_source(url: str, work: str, window: str | None) -> str:
     cmd.append(url)
     log(f"  [DL] {url} {('(' + window + ')') if window else ''}")
     run(cmd, timeout=3600)
+    _check_download(path)
     return path
 
 
@@ -598,7 +622,12 @@ def run_daily(api_key: str, campaign: dict, count: int, out_root: str) -> dict |
         idx = (state.get("source_index", 0) + step) % len(sources)
         src = sources[idx]
         used = state["used"].get(src["url"], [])
-        manifest = run_source(api_key, campaign, src["url"], src.get("window"), count, out_root, used)
+        try:
+            manifest = run_source(api_key, campaign, src["url"], src.get("window"), count, out_root, used)
+        except Exception as e:   # one broken source (Drive quota, dead link) must not stop the day
+            detail = getattr(e, "stderr", None) or e
+            log(f"  [ERR] source {idx} failed, trying the next one: {str(detail).strip()[-300:]}")
+            continue
         if manifest:
             state["used"][src["url"]] = used + [[c["start"], c["end"]] for c in manifest["clips"]]
             state["source_index"] = (idx + 1) % len(sources)   # vary the source day to day
@@ -606,7 +635,8 @@ def run_daily(api_key: str, campaign: dict, count: int, out_root: str) -> dict |
             with open(state_path, "w") as f:
                 json.dump(state, f, indent=2)
             return manifest
-    log("Every source is used up: add more sources[] to the campaign config")
+    log("No source produced a clip (all failed or used up): check the errors above, "
+        "or add more sources[] to the campaign config")
     return None
 
 
