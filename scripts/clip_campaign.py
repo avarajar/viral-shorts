@@ -541,6 +541,36 @@ def _slug(campaign: dict) -> str:
     return re.sub(r"[^a-z0-9]+", "-", campaign.get("name", "campaign").lower()).strip("-")
 
 
+def _work_dir(campaign: dict, source_url: str, window: str | None, out_root: str) -> str:
+    src_id = re.sub(r"[^A-Za-z0-9]+", "_", source_url)[-40:] + (("_" + window.replace(":", "")) if window else "")
+    work = os.path.join(out_root, _slug(campaign), "work", src_id)
+    os.makedirs(work, exist_ok=True)
+    return work
+
+
+def prefetch(campaign: dict, out_root: str) -> bool:
+    """Download every source not cached yet. True when all of them are cached.
+
+    Shared Drive files often hit Google's download quota ("Quota exceeded") for
+    hours at a time; an hourly cron with this retries until each one lands.
+    Once cached, source.mp4 is reused forever, so the daily run never needs Drive.
+    """
+    ok = True
+    for src in _sources(campaign):
+        work = _work_dir(campaign, src["url"], src.get("window"), out_root)
+        path = os.path.join(work, "source.mp4")
+        if os.path.exists(path) and _is_video(path):
+            continue
+        try:
+            download_source(src["url"], work, src.get("window"))
+            log(f"  [OK] cached {src['url']}")
+        except Exception as e:
+            detail = getattr(e, "stderr", None) or e
+            log(f"  [WAIT] {src['url']}: {str(detail).strip()[-200:]} (retrying next hour)")
+            ok = False
+    return ok
+
+
 def run_source(api_key: str, campaign: dict, source_url: str, window: str | None, count: int,
                out_root: str, exclude: list | None = None) -> dict | None:
     """Download/transcribe/pick/render clips from one source. Returns the manifest or None.
@@ -549,9 +579,7 @@ def run_source(api_key: str, campaign: dict, source_url: str, window: str | None
     (e.g. --daily) only re-select and render, without spending LLM quota again.
     `exclude` holds [start, end] ranges already used, which are never re-clipped.
     """
-    src_id = re.sub(r"[^A-Za-z0-9]+", "_", source_url)[-40:] + (("_" + window.replace(":", "")) if window else "")
-    work = os.path.join(out_root, _slug(campaign), "work", src_id)
-    os.makedirs(work, exist_ok=True)
+    work = _work_dir(campaign, source_url, window, out_root)
 
     log(f"[1/4] Download {source_url}")
     source = download_source(source_url, work, window)
@@ -653,7 +681,14 @@ def main():
     ap.add_argument("--rerender", metavar="MANIFEST",
                     help="re-render the clips of an existing manifest (after editing hooks "
                          "or transcript_fixes); skips download, transcription and picking")
+    ap.add_argument("--prefetch", action="store_true",
+                    help="only download sources[] not cached yet (hourly cron; works "
+                         "around Google Drive's 'Quota exceeded'); exit 3 if any is pending")
     args = ap.parse_args()
+
+    if args.prefetch:
+        with open(args.campaign) as f:
+            sys.exit(0 if prefetch(json.load(f), args.out) else 3)
 
     api_key = os.environ.get("GROQ_API_KEY", "")
     if not api_key:

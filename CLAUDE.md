@@ -84,6 +84,12 @@ host cron every minute ─▶ campaign_bot.sh ─▶ campaign_bot.py poll
 - **Read each campaign's rules first.** Most ban AI/automated clipping (SypherPK/Reach,
   Daniel Curto, Eneba…); FundingPips does not. A Reach strike bans you from all their campaigns.
 - YouTube blocks yt-dlp from the server IP; Twitch, Google Drive and direct mp4 work.
+- **Google Drive sources hit "Quota exceeded"** for hours at a time (every clipper downloads
+  the same shared files). An hourly cron (`clip_campaign.py --prefetch`) downloads any source
+  not cached yet into `output/campaigns/<c>/work/<src>/source.mp4`, and the daily run reuses it.
+  **Never delete `source.mp4`:** without it every daily run goes back to Drive (this blocked
+  all clips from 2026-11-20 to 2026-12-03). Work dirs belong to the container user: write
+  there via `docker exec n8n`, not as `ubuntu`.
 - Whisper free tier: ~2h of audio per hour, so keep `--window` to ~1h for long VODs.
 
 ### Pilot status (update as it progresses)
