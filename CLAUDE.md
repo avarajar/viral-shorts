@@ -42,6 +42,81 @@ Cron watchers (host, */5) ──────────────────
 | `tiktok_watcher.sh` | Cron watcher — polls for `tiktok_manifest.json` |
 | `instagram_watcher.sh` | Cron watcher — polls for `instagram_manifest.json` |
 
+## Clipping Campaigns (clip_campaign.py)
+
+Cuts paid clips for clipping marketplaces (Content Rewards). One config per campaign
+in `config/campaigns/*.json` (sources, brief, hashtags, caption text, on-screen text,
+`dynamic_cuts`, `transcript_fixes`).
+
+```
+yt-dlp source -> Groq Whisper (word timestamps) -> Groq LLM picks highlights
+  -> ffmpeg 9:16 (blur-fit or fill, punch-in re-framing every cut) + ASS captions
+  -> /pipeline/output/campaigns/<campaign>/<timestamp>/{clip_N.mp4, manifest.json}
+```
+
+```bash
+# inside the n8n container
+python3 clip_campaign.py /pipeline/config/campaigns/fundingpips.json --count 3
+python3 clip_campaign.py CAMPAIGN.json --source URL --window 0:30:00-1:30:00
+python3 clip_campaign.py CAMPAIGN.json --rerender .../manifest.json   # after editing hooks
+```
+
+### Daily automation (Telegram approval)
+
+```
+host cron 13:00 UTC (8 AM COT) ─▶ campaign_daily.sh fundingpips 1
+   └─ docker exec: clip_campaign.py --daily  (next unused moment, rotates sources[];
+                                              state in output/campaigns/<c>/state.json)
+   └─ campaign_bot.py notify ─▶ Telegram video + [✅ Aprobar y publicar] [❌ Descartar]
+host cron every minute ─▶ campaign_bot.sh ─▶ campaign_bot.py poll
+   └─ on Approve: upload_tiktok.py --post (campaign account) ─▶ Telegram: link + deadline
+```
+
+- Bot env in `/home/ubuntu/pipeline/.env`: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`
+  (`campaign_bot.py chat-id` prints it). Bot state: `/home/ubuntu/pipeline/campaign_bot_state.json`.
+- Campaign TikTok account: `@trader.mindset.clips`, tokens in
+  `scripts/tiktok_tokens_fundingpips.json` (config `tiktok.tokens_file`; `TIKTOK_TOKENS_FILE`
+  selects the account in `upload_tiktok.py`). Posted with `is_aigc: false` (real footage).
+- The bot only takes button presses from `TELEGRAM_CHAT_ID`.
+- Logs: `/home/ubuntu/pipeline/campaigns.log`.
+- **The last step stays manual.** Content Rewards requires the post link to be submitted
+  within 30 min of posting and has no submission API. The 30 min starts when you tap Approve.
+- **Read each campaign's rules first.** Most ban AI/automated clipping (SypherPK/Reach,
+  Daniel Curto, Eneba…); FundingPips does not. A Reach strike bans you from all their campaigns.
+- YouTube blocks yt-dlp from the server IP; Twitch, Google Drive and direct mp4 work.
+- **Google Drive sources hit "Quota exceeded"** for hours at a time (every clipper downloads
+  the same shared files). An hourly cron (`clip_campaign.py --prefetch`) downloads any source
+  not cached yet into `output/campaigns/<c>/work/<src>/source.mp4`, and the daily run reuses it.
+  **Never delete `source.mp4`:** without it every daily run goes back to Drive (this blocked
+  all clips from 2026-11-20 to 2026-12-03). Work dirs belong to the container user: write
+  there via `docker exec n8n`, not as `ubuntu`.
+- Whisper free tier: ~2h of audio per hour, so keep `--window` to ~1h for long VODs.
+
+### Pilot status (update as it progresses)
+
+- **2026-11-19:** FundingPips pilot deployed, cron active, nothing posted yet.
+  TikTok `@trader.mindset.clips` is warming up (watch trading videos ~10 min/day)
+  until **~2026-11-22**. Rename its display name "Clips" after 2026-11-25.
+- Three clips are already waiting in Telegram with buttons (the buttons don't expire):
+  "Debt collectors were at his door" (post first), "Her first trade was just £20",
+  "He was $22K in debt. Here is what changed".
+- **After the warm-up:** approve **one clip per day** in Telegram, then submit the TikTok
+  link on Content Rewards within 30 min. On the first Approve, check `campaigns.log`
+  and `campaign_bot_state.json` on the server to confirm it posted publicly.
+- **Open items:**
+  - YouTube upload automation for the trading channel (phase 2; needs Google OAuth
+    for that brand channel). The channel bio must carry the campaign's bio link (`app.fundingpips.com/register?ref=AF527550` per the brief).
+  - Caption code settled 2026-11-25: the brief requires the exact caption text
+    "Get 20% using Code FPMOVEMENT". `AF527550` is only the referral in the bio link
+    (Instagram and YouTube bios), never the caption.
+  - After a week: review approvals, rejections and views on Content Rewards, and tune
+    the hooks or prompt.
+- Campaign: https://contentrewards.com/c/campaigns/c0c37381-e244-4643-98bd-edbff4bc1465 ·
+  Rules: https://docs.google.com/document/d/1Ui7LF0DxGT-9LwuSoLjLIzp-8upJhvjI8gGUz2V4Lkg
+- Other campaigns ruled out: SypherPK/Reach, Daniel Curto, Eneba, Lyrical Lemonade,
+  META-KLAGE and Daise ban AI clipping; It's Personal needs 3k followers and a 60-day-old account.
+  ForgeGUI "Showcase" (Roblox, TikTok/IG only) allows AI and is the fallback.
+
 ## AI Image Generation (fetch_visuals.py)
 
 Provider chain (first success wins), all outputs normalized to 1080x1920 via ffmpeg:
