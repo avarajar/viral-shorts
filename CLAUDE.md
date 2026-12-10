@@ -64,7 +64,7 @@ python3 clip_campaign.py CAMPAIGN.json --rerender .../manifest.json   # after ed
 ### Daily automation (Telegram approval)
 
 ```
-host cron 13:00 UTC (8 AM COT) ─▶ campaign_daily.sh fundingpips 1
+host cron 13:00 + 21:00 UTC (8 AM + 4 PM COT) ─▶ campaign_daily.sh fundingpips 1
    └─ docker exec: clip_campaign.py --daily  (next unused moment, rotates sources[];
                                               state in output/campaigns/<c>/state.json)
    └─ campaign_bot.py notify ─▶ Telegram video + [✅ Aprobar y publicar] [❌ Descartar]
@@ -100,15 +100,26 @@ host cron every minute ─▶ campaign_bot.sh ─▶ campaign_bot.py poll
 - Three clips are already waiting in Telegram with buttons (the buttons don't expire):
   "Debt collectors were at his door" (post first), "Her first trade was just £20",
   "He was $22K in debt. Here is what changed".
+- **2026-12-09: zero engagement after 6 posts.** Causes found: same shared footage as every
+  other clipper, blur-fit frame with the speaker in a thin middle strip, weak or
+  contradictory hooks opening mid-sentence, posting gaps. Changed: interview source
+  renders 4:5 (`crop_aspect` 0.8, `focus_x` 0.33) instead of a 16:9 strip, highlight prompt v2
+  (opening line must stop the scroll, no promo/giveaway moments, no "From $X to $Y" hooks),
+  leading filler words skipped, livestream source paused (multi-cam grid, giveaway clips),
+  2 clips/day. **Review on 2026-12-11:** if posts still sit under ~300 views, switch to
+  the ForgeGUI campaign.
 - **After the warm-up:** approve **one clip per day** in Telegram, then submit the TikTok
   link on Content Rewards within 30 min. On the first Approve, check `campaigns.log`
   and `campaign_bot_state.json` on the server to confirm it posted publicly.
 - **Open items:**
   - YouTube upload automation for the trading channel (phase 2; needs Google OAuth
-    for that brand channel). The channel bio must carry the campaign's bio link (`app.fundingpips.com/register?ref=AF527550` per the brief).
-  - Caption code settled 2026-11-25: the brief requires the exact caption text
-    "Get 20% using Code FPMOVEMENT". `AF527550` is only the referral in the bio link
-    (Instagram and YouTube bios), never the caption.
+    for that brand channel). The channel bio must carry the campaign's bio link.
+  - **Rules changed (seen 2026-12-09):** required on-screen overlay
+    "Get 20% using Code FPMOVEMENT @fundingpips"; required caption text
+    "Get 20% on FundingPips funded accounts using Code FPMOVEMENT"; bio link
+    (Instagram + YouTube) `app.fundingpips.com/register?ref=FPMOVEMENT` (no longer AF527550);
+    pay $5/1K views, min 2,000 organic views, cap $100/video. Clips posted before
+    2026-12-10 carry the old texts. Re-read the rules doc before each review.
   - After a week: review approvals, rejections and views on Content Rewards, and tune
     the hooks or prompt.
 - Campaign: https://contentrewards.com/c/campaigns/c0c37381-e244-4643-98bd-edbff4bc1465 ·

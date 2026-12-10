@@ -7,7 +7,7 @@ interview), finds the strongest moments from its transcript and renders
 vertical 1080x1920 clips with burned-in word captions, ready to post.
 
     download (yt-dlp) -> audio chunks -> Groq Whisper (word timestamps)
-      -> Groq LLM picks highlights -> ffmpeg: blur-fit layout + ASS captions
+      -> Groq LLM picks highlights -> ffmpeg: blur-fit/fill layout + ASS captions
       -> manifest.json (clip paths + ready-to-paste captions)
 
 Posting is NOT automatic on purpose: Content Rewards requires the post link to
@@ -48,6 +48,12 @@ TRANSCRIPT_WINDOW_SEC = 600  # transcript slice sent per highlight-picking call
 # Groq free tier caps at 8000 TPM; each highlight call is ~3-4k tokens.
 LLM_CALL_GAP_SEC = 35
 MAX_RETRIES = 3
+# Bump when the highlight prompt changes: cached candidates from an older
+# prompt are ignored (kept on disk as candidates.json / candidates_vN.json).
+PICK_VERSION = 2
+# Words a clip must not open on: they mean it starts mid-thought.
+WEAK_OPENERS = {"and", "so", "but", "or", "because", "yeah", "yes", "um", "uh", "like",
+                "then", "which", "that", "also", "right", "okay", "ok"}
 
 
 def log(msg):
@@ -272,19 +278,36 @@ Campaign: {campaign.get('name', '')}
 Brief / what the campaign wants: {brief}
 
 Below is a transcript slice; each line starts with its start time in seconds.
-Pick up to 2 moments that would work as standalone viral clips: a strong hook in
-the first 2 seconds, a payoff (funny, shocking, emotional, a hot take, a big
-play/reaction), and no context needed. Each clip must be {min_len}-{max_len} seconds.
-Skip the slice (return an empty list) if nothing is genuinely strong.
+Pick up to 2 moments that would work as standalone viral clips for people who
+have never heard of this brand. Each clip must be {min_len}-{max_len} seconds.
 
-The "hook" is the on-screen title. It must make someone STOP scrolling: create
-curiosity or tension about what happens, never just describe the clip.
-  Bad (descriptive): "Warzone Nostalgia to Mom Joke"
-  Good (curiosity):  "He did NOT expect this answer 💀"
+The FIRST SENTENCE decides everything: viewers swipe away in 1-2 seconds.
+- "start" must be the start of a sentence that works as an opener on its own:
+  a bold claim, a confession, a number with stakes, a question, a conflict.
+- Never start on setup or mid-thought ("and then...", "so yeah...", "which was...",
+  "I started with..."). If the strong line comes after setup, start AT the strong line.
+- The clip needs a payoff: a lesson, a turn, a confession, a hot take, a real number.
+- "end" lands right after the payoff, before the interviewer's next question.
+- No context needed: a stranger must follow it without the rest of the video.
+- Score honestly. 9-10 only if the opening line alone would stop a scroll.
+
+Skip (return an empty list) rather than pick weak moments. Never pick: giveaways,
+prizes, contests, discount codes, promos, greetings, stream logistics, sponsor
+talk, product feature lists, people reading chat.
+
+The "hook" is the on-screen title, shown from second 0. Rules:
+- One clear idea, max 7 words, {lang}, no emojis.
+- Aggressive and specific: tension, a mistake, a loss, a secret, a contrarian claim.
+- It must match what is said; never contradict the clip (e.g. not "crash" when he won).
+- Avoid the overused "From $X to $Y" template.
+  Bad:  "From $300 to $900: My Ego Crash"   (confusing, templated)
+  Bad:  "Win a Dubai Drift Trip 🎉"          (promo, nobody cares)
+  Good: "His ego blew up his account"
+  Good: "Debt collectors were at his door"
 No false claims or misleading clickbait: the clip must deliver what the hook promises.
 
 Return JSON: {{"clips": [{{"start": <sec>, "end": <sec>, "score": <1-10 virality>,
-"hook": "<on-screen title, max 8 words, {lang}>", "why": "<one line>"}}]}}
+"hook": "<on-screen title>", "why": "<one line: what the first sentence is and why it stops a scroll>"}}]}}
 
 TRANSCRIPT:
 {lines}"""
@@ -302,6 +325,38 @@ TRANSCRIPT:
     return candidates
 
 
+def _clean_start(transcript: dict, t: float, max_skip: int = 5) -> float:
+    """Snap `t` to its segment start, then skip leading filler/connective words
+    ("Yeah. And yeah, and when I won..." -> "when I won...") so the clip opens
+    on real content, not mid-thought."""
+    segs = transcript["segments"]
+    idx = [s["start"] for s in segs if s["start"] <= t + 0.5]
+    start = idx[-1] if idx else t
+    all_words = [w for w in transcript.get("words", []) if w["word"]]
+    first = next((i for i, w in enumerate(all_words) if w["start"] >= start - 0.05), None)
+    if first is None:
+        return start
+
+    def bare(w):
+        return re.sub(r"[^a-z']", "", w["word"].lower())
+
+    i = first
+    while i < min(first + max_skip, len(all_words)) and bare(all_words[i]) in WEAK_OPENERS:
+        i += 1
+    if i >= len(all_words) or bare(all_words[i]) in WEAK_OPENERS:
+        return start
+    # Segment split mid-sentence ("...there | is no trader"): pull back the words
+    # since the last sentence end, unless they are filler.
+    for _ in range(3):
+        if i == 0 or all_words[i]["word"].strip()[:1].isupper():
+            break
+        prev = all_words[i - 1]
+        if re.search(r"[.?!,]$", prev["word"].strip()) or bare(prev) in WEAK_OPENERS:
+            break
+        i -= 1
+    return round(all_words[i]["start"], 2)
+
+
 def snap_and_select(candidates: list, transcript: dict, campaign: dict, count: int,
                     taken: list | None = None) -> list:
     """Snap to sentence boundaries, enforce length, drop overlaps, keep top `count`."""
@@ -309,9 +364,8 @@ def snap_and_select(candidates: list, transcript: dict, campaign: dict, count: i
     min_len, max_len = campaign.get("clip_seconds", [20, 60])
     chosen = []
     for c in sorted(candidates, key=lambda c: -c["score"]):
-        starts = [s["start"] for s in segs if s["start"] <= c["start"] + 0.5]
+        start = _clean_start(transcript, c["start"])
         ends = [s["end"] for s in segs if s["end"] >= c["end"] - 0.5]
-        start = max(starts) if starts else c["start"]
         end = min(ends) if ends else c["end"]
         if end - start > max_len:
             end = start + max_len
@@ -382,7 +436,7 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
 Style: Cap,DejaVu Sans,86,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,6,2,2,60,60,520,1
 Style: Hook,DejaVu Sans,72,&H0000E5FF,&H0000E5FF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,6,2,8,60,60,330,1
 Style: Disc,DejaVu Sans,44,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,3,1,8,60,60,120,1
-Style: Pin,DejaVu Sans,54,&H00FFFFFF,&H00FFFFFF,&H00000000,&HB4000000,-1,0,0,0,100,100,0,0,3,14,0,2,60,60,250,1
+Style: Pin,DejaVu Sans,44,&H00FFFFFF,&H00FFFFFF,&H00000000,&HB4000000,-1,0,0,0,100,100,0,0,3,14,0,2,60,60,250,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -431,7 +485,11 @@ def _foreground(src_w: int, src_h: int, dur: float, campaign: dict) -> tuple:
     """Filter chain [fgsrc] -> [fg] plus the box the foreground fills.
 
     layout "blur": full-width source centered over a blurred copy (16:9 sources).
+      crop_aspect (w/h, e.g. 0.8 for 4:5) first crops the source narrower, so
+      the speaker fills more of the frame and less of it is blur.
     layout "fill": source cropped to fill the whole 9:16 frame (vertical sources).
+    focus_x (0..1, default 0.5): horizontal centre of the crop in the source,
+      i.e. where the speaker sits.
     dynamic_cuts: re-frame (zoom/pan) every cut_seconds, the "active editing"
     many campaigns require instead of a static re-upload.
     """
@@ -442,9 +500,13 @@ def _foreground(src_w: int, src_h: int, dur: float, campaign: dict) -> tuple:
         else:                       # taller: crop top/bottom
             bw, bh = src_w, src_w * H / W
     else:
-        box_w, box_h = W, _even(W * src_h / src_w)
-        bw, bh = src_w, src_h
-    bx, by = (src_w - bw) / 2, (src_h - bh) / 2
+        aspect = campaign.get("crop_aspect")
+        bw = min(src_w, src_h * aspect) if aspect else src_w
+        bh = src_h
+        box_w, box_h = W, min(H, _even(W * bh / bw))
+    focus = float(campaign.get("focus_x", 0.5))
+    bx = min(max(focus * src_w - bw / 2, 0), src_w - bw)
+    by = (src_h - bh) / 2
 
     def crop(z: float, xf: float) -> str:
         cw, ch = _even(bw / z), _even(bh / z)
@@ -518,6 +580,7 @@ def rerender(manifest_path: str, campaign: dict):
     with open(os.path.join(work, "transcript.json")) as f:
         transcript = json.load(f)
     source = os.path.join(work, "source.mp4")
+    campaign = _for_source(campaign, manifest.get("source"))
     for i, clip in enumerate(manifest["clips"], 1):
         ass = os.path.join(work, f"clip_{i}.ass")
         build_ass(clip, transcript["words"], campaign, ass)
@@ -529,12 +592,29 @@ def rerender(manifest_path: str, campaign: dict):
     print(json.dumps(manifest, indent=2, ensure_ascii=False))
 
 
-def _sources(campaign: dict) -> list:
-    """Normalize sources[] (URL strings or {"url", "window"} dicts) to dicts."""
+def _sources(campaign: dict, include_paused: bool = False) -> list:
+    """Normalize sources[] (URL strings or {"url", "window", ...} dicts) to dicts.
+
+    A source with "paused": true is skipped by the daily rotation.
+    """
     out = []
     for src in campaign.get("sources") or []:
-        out.append(src if isinstance(src, dict) else {"url": src})
+        src = src if isinstance(src, dict) else {"url": src}
+        if include_paused or not src.get("paused"):
+            out.append(src)
     return out
+
+
+# Per-source keys that override the campaign's render settings.
+SOURCE_OVERRIDES = ("layout", "crop_aspect", "focus_x", "dynamic_cuts", "cut_seconds")
+
+
+def _for_source(campaign: dict, source_url: str | None) -> dict:
+    """Campaign settings with that source's render overrides applied."""
+    for src in _sources(campaign, include_paused=True):
+        if src["url"] == source_url:
+            return {**campaign, **{k: src[k] for k in SOURCE_OVERRIDES if k in src}}
+    return campaign
 
 
 def _slug(campaign: dict) -> str:
@@ -556,7 +636,7 @@ def prefetch(campaign: dict, out_root: str) -> bool:
     Once cached, source.mp4 is reused forever, so the daily run never needs Drive.
     """
     ok = True
-    for src in _sources(campaign):
+    for src in _sources(campaign, include_paused=True):
         work = _work_dir(campaign, src["url"], src.get("window"), out_root)
         path = os.path.join(work, "source.mp4")
         if os.path.exists(path) and _is_video(path):
@@ -580,13 +660,14 @@ def run_source(api_key: str, campaign: dict, source_url: str, window: str | None
     `exclude` holds [start, end] ranges already used, which are never re-clipped.
     """
     work = _work_dir(campaign, source_url, window, out_root)
+    campaign = _for_source(campaign, source_url)
 
     log(f"[1/4] Download {source_url}")
     source = download_source(source_url, work, window)
     log("[2/4] Transcribe")
     transcript = transcribe(api_key, source, work, campaign.get("source_language"))
 
-    cand_path = os.path.join(work, "candidates.json")
+    cand_path = os.path.join(work, f"candidates_v{PICK_VERSION}.json")
     if os.path.exists(cand_path):
         with open(cand_path) as f:
             candidates = json.load(f)

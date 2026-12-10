@@ -9,8 +9,10 @@
 */5 * * * * /home/ubuntu/pipeline/scripts/tiktok_watcher.sh >> /home/ubuntu/pipeline/tiktok_upload.log 2>&1
 
 # ── Clipping campaigns (Content Rewards) ─────────────────────────────────────
-# 13:00 UTC = 8:00 AM Colombia: render the next clip and send it to Telegram.
+# 13:00 UTC = 8:00 AM and 21:00 UTC = 4:00 PM Colombia: render the next clip and
+# send it to Telegram. Two a day: a new account needs volume to get distribution.
 0 13 * * * /home/ubuntu/pipeline/scripts/campaign_daily.sh fundingpips 1 >> /home/ubuntu/pipeline/campaigns.log 2>&1
+0 21 * * * /home/ubuntu/pipeline/scripts/campaign_daily.sh fundingpips 1 >> /home/ubuntu/pipeline/campaigns.log 2>&1
 # Hourly: download any campaign source not cached yet. Shared Google Drive files
 # hit "Quota exceeded" for hours at a time; this retries until each one lands.
 17 * * * * flock -n /tmp/campaign_prefetch.lock docker exec n8n python3 /pipeline/scripts/clip_campaign.py /pipeline/config/campaigns/fundingpips.json --prefetch >> /home/ubuntu/pipeline/campaigns.log 2>&1
